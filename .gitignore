@@ -1,0 +1,21 @@
+# STM32CubeIDE build artifacts
+Debug/
+Release/
+*.o
+*.d
+*.elf
+*.map
+*.lst
+
+# Binary outputs (keep .py tools, ignore binaries)
+*.bin
+*.hex
+
+# IDE settings
+.settings/
+.metadata/
+*.launch
+
+# Python cache
+__pycache__/
+*.pyc
