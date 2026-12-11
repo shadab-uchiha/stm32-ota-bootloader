@@ -17,6 +17,6 @@ typedef struct __attribute__((aligned(8))) {
     uint32_t magic, active_slot;
     uint32_t slot_a_size, slot_a_crc, slot_a_state;
     uint32_t slot_b_size, slot_b_crc, slot_b_state;
-    uint32_t boot_attempts, meta_crc;   // meta_crc covers the 9 words above
+    uint32_t boot_attempts, meta_crc;
 } boot_meta_t;
 #endif
