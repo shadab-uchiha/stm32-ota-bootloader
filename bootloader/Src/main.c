@@ -96,7 +96,7 @@ static void ota_update_loop(void){
     uint8_t frame[3 + 264];
     uint32_t total_size = 0, img_crc = 0, rx_off = 0;
 
-    uart_putc('R'); // Tell flasher.py we are ready
+    uart_putc('R');
 
     for(;;){
         int b = uart_getc(100000U);
