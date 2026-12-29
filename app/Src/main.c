@@ -1,4 +1,5 @@
 #include "stm32l4xx.h"
+#include "boot_core.h"
 
 extern uint32_t __app_start__;
 
@@ -30,6 +31,7 @@ int main(void)
     uart_init();
     RCC->AHB2ENR |= RCC_AHB2ENR_GPIOBEN;
     GPIOB->MODER = (GPIOB->MODER & ~(3U << 6)) | (1U << 6);
+    if (origin == SLOT_B_ADDR && !boot_confirm(origin)) uart_puts("Confirmation failed\r\n");
     for (;;) {
         uart_puts(origin == 0x08006800U ? "Factory Slot A running\r\n" : "Updated Slot B running\r\n");
         GPIOB->ODR ^= 1U << 3;

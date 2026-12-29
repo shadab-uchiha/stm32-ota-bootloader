@@ -1,20 +1,12 @@
 #include "stm32l4xx.h"
-#include "boot_meta.h"
+#include "update.h"
 #include <stddef.h>
 #include <string.h>
 #include <stdbool.h>
 
 #define ACK 0x06U
 #define NAK 0x15U
-#define CMD_START 1U
-#define CMD_DATA  2U
-#define CMD_END   3U
-#define CHUNK_SIZE 256U
-#define MAX_PAYLOAD (CHUNK_SIZE + 4U)
 #define CLOCK_HZ 4000000U
-#define FLASH_ERRORS (FLASH_SR_OPERR | FLASH_SR_PROGERR | FLASH_SR_WRPERR | \
-                      FLASH_SR_PGAERR | FLASH_SR_SIZERR | FLASH_SR_PGSERR | \
-                      FLASH_SR_MISERR | FLASH_SR_FASTERR | FLASH_SR_RDERR | FLASH_SR_OPTVERR)
 
 static void time_init(void)
 {
@@ -66,121 +58,6 @@ static int uart_getc(uint32_t timeout_ms)
         }
     } while (!expired(start, timeout_ms));
     return -1;
-}
-
-static uint32_t crc32(const uint8_t *data, uint32_t len)
-{
-    uint32_t crc = 0xFFFFFFFFU;
-    while (len--) {
-        crc ^= *data++;
-        for (unsigned bit = 0; bit < 8; ++bit)
-            crc = (crc >> 1) ^ ((crc & 1U) ? 0xEDB88320U : 0U);
-    }
-    return ~crc;
-}
-
-static uint32_t read_u32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1]<<8) |
-           ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
-}
-
-static bool flash_wait(void)
-{
-    uint32_t start = DWT->CYCCNT;
-    while (FLASH->SR & FLASH_SR_BSY)
-        if (expired(start, 1000U)) return false;
-    return true;
-}
-
-static bool flash_unlock(void)
-{
-    if (FLASH->CR & FLASH_CR_LOCK) {
-        FLASH->KEYR = 0x45670123U;
-        FLASH->KEYR = 0xCDEF89ABU;
-    }
-    return !(FLASH->CR & FLASH_CR_LOCK);
-}
-
-static bool flash_erase_page(uint32_t page)
-{
-    if (page >= 128U || !flash_wait()) return false;
-    FLASH->SR = FLASH_ERRORS | FLASH_SR_EOP;
-    FLASH->CR = (FLASH->CR & ~(FLASH_CR_PNB_Msk | FLASH_CR_PG | FLASH_CR_MER1))
-                | FLASH_CR_PER | (page << FLASH_CR_PNB_Pos);
-    FLASH->CR |= FLASH_CR_STRT;
-    bool ok = flash_wait() && !(FLASH->SR & FLASH_ERRORS);
-    FLASH->CR &= ~FLASH_CR_PER;
-    return ok;
-}
-
-/* STM32L4 flash is programmed in 8-byte double-words; write both halves,
- * wait for completion, check error flags, and verify by readback. */
-static bool flash_write(uint32_t addr, const uint8_t data[8])
-{
-    if ((addr & 7U) || !flash_wait()) return false;
-    FLASH->SR = FLASH_ERRORS | FLASH_SR_EOP;
-    FLASH->CR |= FLASH_CR_PG;
-    *(volatile uint32_t *)addr = read_u32(data);
-    __ISB();
-    *(volatile uint32_t *)(addr + 4U) = read_u32(data + 4);
-    __DSB();
-    bool ok = flash_wait() && !(FLASH->SR & FLASH_ERRORS);
-    FLASH->CR &= ~FLASH_CR_PG;
-    return ok && *(volatile uint32_t *)addr == read_u32(data) &&
-           *(volatile uint32_t *)(addr + 4U) == read_u32(data + 4);
-}
-
-static bool meta_valid(const boot_meta_t *m)
-{
-    return m->magic == META_MAGIC && m->active_slot <= 1U &&
-           m->slot_a_state == SLOT_CONFIRMED &&
-           m->slot_a_size >= 8U && m->slot_a_size <= SLOT_A_SIZE &&
-           (m->active_slot == 0U ||
-            (m->slot_b_state == SLOT_CONFIRMED && m->slot_b_size >= 8U &&
-             m->slot_b_size <= SLOT_B_SIZE)) &&
-           crc32((const uint8_t *)m, offsetof(boot_meta_t, meta_crc)) == m->meta_crc;
-}
-
-/* Pick the newer valid metadata copy using wrap-safe unsigned generation diff. */
-static bool meta_load(boot_meta_t *m, uint32_t *page)
-{
-    const boot_meta_t *a = (const boot_meta_t *)META_ADDR;
-    const boot_meta_t *b = (const boot_meta_t *)META_BACKUP_ADDR;
-    bool va = meta_valid(a), vb = meta_valid(b);
-    if (!va && !vb) return false;
-    uint32_t diff = vb && va ? b->generation - a->generation : 0U;
-    bool use_b = vb && (!va || (diff != 0U && diff < 0x80000000U));
-    *page = use_b ? META_BACKUP_ADDR : META_ADDR;
-    *m = use_b ? *b : *a;
-    return true;
-}
-
-static bool meta_save(boot_meta_t *m, uint32_t *current_page)
-{
-    uint32_t dest = *current_page == META_ADDR ? META_BACKUP_ADDR : META_ADDR;
-    m->generation++;
-    m->meta_crc = crc32((const uint8_t *)m, offsetof(boot_meta_t, meta_crc));
-    if (!flash_unlock()) return false;
-    bool ok = flash_erase_page(PAGE_OF(dest));
-    const uint8_t *bytes = (const uint8_t *)m;
-    for (uint32_t i = 0; ok && i < sizeof(*m); i += 8U)
-        ok = flash_write(dest + i, bytes + i);
-    FLASH->CR |= FLASH_CR_LOCK;
-    if (!ok || !meta_valid((const boot_meta_t *)dest)) return false;
-    *current_page = dest;
-    return true;
-}
-
-static bool image_valid(uint32_t addr, uint32_t size, uint32_t max_size, uint32_t expected_crc)
-{
-    if (size < 8U || size > max_size) return false;
-    uint32_t sp = *(const uint32_t *)addr;
-    uint32_t rv = *(const uint32_t *)(addr + 4U);
-    uint32_t entry = rv & ~1U;
-    return sp > 0x20000000U && sp <= 0x20010000U && !(sp & 7U) &&
-           (rv & 1U) && entry >= addr && entry < addr + size &&
-           crc32((const uint8_t *)addr, size) == expected_crc;
 }
 
 __attribute__((naked, noreturn))
@@ -237,16 +114,12 @@ static int read_packet(uint8_t *frame, uint16_t *length)
 
 static bool update(void)
 {
-    boot_meta_t m;
-    uint32_t page;
-    if (!meta_load(&m, &page) ||
-        !image_valid(SLOT_A_ADDR, m.slot_a_size, SLOT_A_SIZE, m.slot_a_crc)) {
+    update_session_t session;
+    if (!update_begin(&session)) {
         uart_puts("FACTORY IMAGE REQUIRED\r\n");
         return false;
     }
-
-    uint8_t frame[3U + MAX_PAYLOAD], dword[8];
-    uint32_t size = 0, image_crc = 0, received = 0;
+    uint8_t frame[3U + MAX_PAYLOAD];
     uint32_t idle = DWT->CYCCNT;
     uart_puts("READY\r\n");
 
@@ -257,75 +130,15 @@ static bool update(void)
         if (status < 0) { uart_putc(NAK); continue; }
         idle = DWT->CYCCNT;
 
-        if (frame[0] == CMD_START && len == 8U) {
-            uint32_t requested = read_u32(frame + 3);
-            uint32_t checksum = read_u32(frame + 7);
-            if (requested < 8U || requested > SLOT_B_SIZE) {
-                uart_putc(NAK); continue;
-            }
-            if (size) {
-                uart_putc(received == 0 && size == requested && image_crc == checksum ? ACK : NAK);
-                continue;
-            }
-            m.active_slot = 0;
-            m.slot_b_state = SLOT_INVALID;
-            m.slot_b_size = m.slot_b_crc = 0;
-            if (!meta_save(&m, &page) || !flash_unlock()) {
-                uart_putc(NAK); return false;
-            }
-            bool ok = true;
-            uint32_t last = PAGE_OF(SLOT_B_ADDR + requested - 1U);
-            for (uint32_t p = PAGE_OF(SLOT_B_ADDR); ok && p <= last; p++)
-                ok = flash_erase_page(p);
-            FLASH->CR |= FLASH_CR_LOCK;
-            if (!ok) { uart_putc(NAK); return false; }
-            size = requested;
-            image_crc = checksum;
-            idle = DWT->CYCCNT;
-            uart_putc(ACK);
-        } else if (frame[0] == CMD_DATA && size && len > 4U) {
-            uint32_t offset = read_u32(frame + 3);
-            uint32_t count = len - 4U;
-            if (offset > size || count > size - offset || (offset & 7U) ||
-                ((count & 7U) && offset + count != size)) {
-                uart_putc(NAK); continue;
-            }
-            if (offset < received) {
-                bool same = count <= received - offset &&
-                            memcmp((const void *)(SLOT_B_ADDR + offset), frame + 7, count) == 0;
-                uart_putc(same ? ACK : NAK);
-                continue;
-            }
-            if (offset != received || !flash_unlock()) {
-                uart_putc(NAK); continue;
-            }
-            bool ok = true;
-            for (uint32_t i = 0; i < count && ok; i += 8U) {
-                memset(dword, 0xFF, sizeof(dword));
-                uint32_t n = count - i < 8U ? count - i : 8U;
-                memcpy(dword, frame + 7 + i, n);
-                ok = flash_write(SLOT_B_ADDR + offset + i, dword);
-            }
-            FLASH->CR |= FLASH_CR_LOCK;
-            if (!ok) { uart_putc(NAK); return false; }
-            received += count;
-            uart_putc(ACK);
-        } else if (frame[0] == CMD_END && len == 0 && size && received == size) {
-            if (!image_valid(SLOT_B_ADDR, size, SLOT_B_SIZE, image_crc)) {
-                uart_putc(NAK); return false;
-            }
-            m.active_slot = 1;
-            m.slot_b_size = size;
-            m.slot_b_crc = image_crc;
-            m.slot_b_state = SLOT_CONFIRMED;
-            if (!meta_save(&m, &page)) { uart_putc(NAK); return false; }
-            uart_putc(ACK);
+        enum update_result result = update_frame(&session, frame, len);
+        uart_putc(result == UPDATE_ACK || result == UPDATE_COMMITTED ? ACK : NAK);
+        if (result == UPDATE_ABORT) return false;
+        if (result == UPDATE_COMMITTED) {
             uint32_t start = DWT->CYCCNT;
             while (!(USART2->ISR & USART_ISR_TC) && !expired(start, 100U)) {}
             NVIC_SystemReset();
-        } else {
-            uart_putc(NAK);
         }
+        idle = DWT->CYCCNT;
     }
     return false;
 }
@@ -349,15 +162,8 @@ int main(void)
         }
     }
 
-    boot_meta_t m;
-    uint32_t page;
-    if (meta_load(&m, &page)) {
-        if (m.active_slot == 1U &&
-            image_valid(SLOT_B_ADDR, m.slot_b_size, SLOT_B_SIZE, m.slot_b_crc))
-            jump_to_app(SLOT_B_ADDR);
-        if (image_valid(SLOT_A_ADDR, m.slot_a_size, SLOT_A_SIZE, m.slot_a_crc))
-            jump_to_app(SLOT_A_ADDR);
-    }
+    uint32_t target = boot_select();
+    if (target) jump_to_app(target);
 
     uart_puts("NO VALID IMAGE - RECOVER VIA SWD\r\n");
     for (;;) {
@@ -366,4 +172,3 @@ int main(void)
         while (!expired(start, 500U)) {}
     }
 }
-

@@ -14,7 +14,7 @@
 #define SLOT_B_SIZE      (META_BACKUP_ADDR - SLOT_B_ADDR)
 #define PAGE_OF(addr)    (((addr) - FLASH_BASE_ADDR) / FLASH_PAGE_SZ)
 
-enum { SLOT_INVALID = 0, SLOT_CONFIRMED = 2, SLOT_EMPTY = 0xFF };
+enum { SLOT_INVALID = 0, SLOT_PENDING = 1, SLOT_TRIED = 3, SLOT_CONFIRMED = 2, SLOT_EMPTY = 0xFF };
 
 typedef struct __attribute__((aligned(8))) {
     uint32_t magic, active_slot;
