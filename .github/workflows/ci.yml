@@ -1,39 +1,43 @@
-name: CI
-
+name: Firmware verification
 on:
   push:
     branches: [main]
   pull_request:
-
+permissions:
+  contents: read
 jobs:
-  protocol-tests:
-    runs-on: ubuntu-latest
+  host:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Run protocol unit tests
-        working-directory: tools
-        run: python -m unittest -v test_protocol.py
-
-  firmware-compile:
-    runs-on: ubuntu-latest
+      - name: Run host tests and GCC analysis
+        env:
+          HOST_SANITIZE: "1"
+        run: python host_tests.py
+  arm:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install ARM toolchain and CMSIS headers
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
-          git clone --depth 1 --branch v5.9.0_20220705 https://github.com/STMicroelectronics/cmsis_core.git /tmp/cmsis_core
-          git clone --depth 1 --branch v1.7.5 https://github.com/STMicroelectronics/cmsis_device_l4.git /tmp/cmsis_device_l4
-      - name: Compile bootloader and sample app
-        run: |
-          arm-none-eabi-gcc -c -std=c11 -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard \
-            -DSTM32L432xx -Wall -Wextra -Werror -Wno-unused-parameter \
-            -I/tmp/cmsis_core/Include -I/tmp/cmsis_device_l4/Include -Ibootloader/Inc \
-            bootloader/Src/main.c -o /tmp/bootloader_main.o
-          arm-none-eabi-gcc -c -std=c11 -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard \
-            -DSTM32L432xx -Wall -Wextra -Werror \
-            -I/tmp/cmsis_core/Include -I/tmp/cmsis_device_l4/Include \
-            app/Src/main.c -o /tmp/app_main.o
+      - uses: actions/checkout@v4
+        with:
+          repository: STMicroelectronics/cmsis_core
+          ref: 1a2f783395dd72778a98ebe7771f36ca1c30a35e
+          path: build/deps/core
+      - uses: actions/checkout@v4
+        with:
+          repository: STMicroelectronics/cmsis_device_l4
+          ref: dc04e41afbd7c204cd09f2fa5dd29658efbaff6c
+          path: build/deps/device
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - run: make CORE=build/deps/core DEVICE=build/deps/device
+      - run: python verify_images.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            build/*.elf
+            build/*.bin
+            build/*.map

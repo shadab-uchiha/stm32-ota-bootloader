@@ -19,3 +19,7 @@ Release/
 # Python cache
 __pycache__/
 *.pyc
+
+/build/
+__pycache__/
+*.gcov
