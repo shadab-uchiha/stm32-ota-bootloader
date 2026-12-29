@@ -114,6 +114,8 @@ static bool flash_erase_page(uint32_t page)
     return ok;
 }
 
+/* STM32L4 flash is programmed in 8-byte double-words; write both halves,
+ * wait for completion, check error flags, and verify by readback. */
 static bool flash_write(uint32_t addr, const uint8_t data[8])
 {
     if ((addr & 7U) || !flash_wait()) return false;
@@ -140,6 +142,7 @@ static bool meta_valid(const boot_meta_t *m)
            crc32((const uint8_t *)m, offsetof(boot_meta_t, meta_crc)) == m->meta_crc;
 }
 
+/* Pick the newer valid metadata copy using wrap-safe unsigned generation diff. */
 static bool meta_load(boot_meta_t *m, uint32_t *page)
 {
     const boot_meta_t *a = (const boot_meta_t *)META_ADDR;
@@ -188,6 +191,8 @@ static void start_app(uint32_t sp, uint32_t rv)
                     "bx r1\n");
 }
 
+/* Silence bootloader interrupts/peripherals, relocate VTOR, then switch MSP
+ * and branch to the application reset handler. */
 static void jump_to_app(uint32_t addr)
 {
     uint32_t sp = *(const uint32_t *)addr;

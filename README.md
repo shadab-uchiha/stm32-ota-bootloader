@@ -44,7 +44,7 @@ CRC32 covers command, length and payload. START contains image size and CRC. DAT
 
 1. Create two STM32CubeIDE STM32L432KC CMSIS projects using the matching startup file and device header (no HAL needed for these application sources).
 2. Copy `bootloader/Src/main.c`, `bootloader/Inc/boot_meta.h` and the bootloader linker script into the bootloader project.
-3. Build `app/Src/main.c` twice with `app/LinkerScript_SlotA.ld` and `app/LinkerScript.ld` for A and B. Export each as a binary. Use the provided scripts instead of the generated default linker script.
+3. Build `app/Src/main.c` twice with `app/LinkerScript_SlotA.ld` and `app/LinkerScript_SlotB.ld` for A and B. Export each as a binary. Use the provided scripts instead of the generated default linker script.
 4. Install Python dependencies: `python -m pip install pyserial`.
 5. From a freshly erased flash, generate initial factory metadata: `python tools/make_meta.py app_a.bin`.
 6. Flash the bootloader at 0x08000000, metadata at 0x08006000, and app A at 0x08006800 using STM32CubeProgrammer. Leave backup metadata page erased.
@@ -60,13 +60,9 @@ The app prints which slot is running. The revised frame format is incompatible w
 - Upload multiple times and verify that lost ACK/retry leaves the image unchanged.
 - Deliberately corrupt a test image's CRC or reset vector; verify rejection.
 - Interrupt power during a metadata write; verify one copy remains usable.
-- Repeat on physical hardware before claiming these recovery tests passed.
+- None of the board-level checks above have been run on the revised firmware (hardware has been dismantled).
 
 This prototype uses CRC32 to detect corruption; it does not authenticate a sender or firmware. It uses polling, not DMA. The IWDG and signed firmware verification remain future work.
-
-## Explain it in an interview
-
-The factory application stays in Slot A. The UART uploader sends the new firmware into Slot B in numbered-by-offset chunks. CRC32 checks for corrupted data. The bootloader checks the application's stack pointer and reset handler, then changes VTOR and MSP before jumping. Two metadata pages retain the last valid selection during an update. Factory fallback is not the same as automatic rollback after a crash.
 
 ## License
 
