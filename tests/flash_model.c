@@ -57,7 +57,7 @@ bool flash_erase_page(uint32_t page)
 bool flash_write(uint32_t address, const uint8_t bytes[8])
 {
     size_t offset = (size_t)((uint64_t)address - FLASH_BASE_ADDR);
-    if (locked || address < FLASH_BASE_ADDR || offset > sizeof(memory) - 8U || (offset & 7U)) abort();
+    if (!bytes || locked || address < FLASH_BASE_ADDR || offset > sizeof(memory) - 8U || (offset & 7U)) abort();
     assert((address >= META_ADDR && address < SLOT_A_ADDR) || address >= SLOT_B_ADDR);
     if (programmed[offset / 8]) return false;
     if (operations++ == fail_at) {
