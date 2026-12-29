@@ -1,4 +1,4 @@
-name: Protocol Tests
+name: CI
 
 on:
   push:
@@ -16,3 +16,24 @@ jobs:
       - name: Run protocol unit tests
         working-directory: tools
         run: python -m unittest -v test_protocol.py
+
+  firmware-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARM toolchain and CMSIS headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+          git clone --depth 1 --branch v5.9.0_20220705 https://github.com/STMicroelectronics/cmsis_core.git /tmp/cmsis_core
+          git clone --depth 1 --branch v1.7.5 https://github.com/STMicroelectronics/cmsis_device_l4.git /tmp/cmsis_device_l4
+      - name: Compile bootloader and sample app
+        run: |
+          arm-none-eabi-gcc -c -std=c11 -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard \
+            -DSTM32L432xx -Wall -Wextra -Werror -Wno-unused-parameter \
+            -I/tmp/cmsis_core/Include -I/tmp/cmsis_device_l4/Include -Ibootloader/Inc \
+            bootloader/Src/main.c -o /tmp/bootloader_main.o
+          arm-none-eabi-gcc -c -std=c11 -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard \
+            -DSTM32L432xx -Wall -Wextra -Werror \
+            -I/tmp/cmsis_core/Include -I/tmp/cmsis_device_l4/Include \
+            app/Src/main.c -o /tmp/app_main.o
