@@ -2,7 +2,7 @@
 
 A bare-metal C bootloader for the NUCLEO-L432KC. A Python uploader transfers an application over UART; the bootloader checks the image and starts it without an SWD programmer for each update.
 
-**Status:** Original prototype demonstrated UART updates. This revised source adds bounds checks, offset-based packet retries, two metadata copies, image validation and factory fallback. The revised firmware requires a fresh SWD setup and board-level verification; the Python protocol tests can be run on a PC. This is not wireless OTA, signed secure boot or automatic watchdog rollback.
+The original prototype demonstrated UART updating. The revised bootloader and both sample applications link for Cortex-M4. The PC test suite exercises the same update and boot-selection code against simulated flash. Board validation of this revision is pending.
 
 ## Memory layout
 
@@ -30,7 +30,7 @@ flowchart TD
   I -->|No| K[Validate and start A]
 ```
 
-If the transfer fails, reset the board and retry. If the updated image is invalid at boot, the bootloader checks and starts Slot A instead. A valid but crashing application is not automatically detected; an IWDG-based pending/confirmed mechanism would be a future improvement.
+If the transfer fails, reset the board and retry. If the updated image is invalid at boot, the bootloader checks and starts Slot A instead. With opt-in trial updates, B gets one boot attempt. Before jumping, the loader commits TRIED. Another reset before application confirmation selects A. A hung application needs a reset source. The project does not configure a watchdog.
 
 ## UART protocol
 
@@ -40,31 +40,28 @@ Frame: `AA 55 | command (1) | payload length (2 LE) | payload | CRC32 (4 LE)`
 
 CRC32 covers command, length and payload. START contains image size and CRC. DATA contains a 4-byte offset followed by up to 256 bytes. END contains no data. Each successful frame receives ACK (0x06); invalid frames receive NAK (0x15). Repeated DATA at an already-written offset is accepted only when bytes match, so a lost ACK does not duplicate data.
 
-## Build and use
+## Build and test
 
-1. Create two STM32CubeIDE STM32L432KC CMSIS projects using the matching startup file and device header (no HAL needed for these application sources).
-2. Copy `bootloader/Src/main.c`, `bootloader/Inc/boot_meta.h` and the bootloader linker script into the bootloader project.
-3. Build `app/Src/main.c` twice with `app/LinkerScript_SlotA.ld` and `app/LinkerScript_SlotB.ld` for A and B. Export each as a binary. Use the provided scripts instead of the generated default linker script.
-4. Install Python dependencies: `python -m pip install pyserial`.
-5. From a freshly erased flash, generate initial factory metadata: `python tools/make_meta.py app_a.bin`.
-6. Flash the bootloader at 0x08000000, metadata at 0x08006000, and app A at 0x08006800 using STM32CubeProgrammer. Leave backup metadata page erased.
-7. Run `python tools/flasher.py COM10 app_b.bin` and reset the board when prompted.
+Install GNU Make, Arm GNU Toolchain with newlib, and STM32CubeL4 V1.18.2. Put the compiler and binutils on PATH. Use a Cube package directory without spaces. From the repository root:
 
-The app prints which slot is running. The revised frame format is incompatible with the older uploader. Keep matching bootloader and Python versions together.
+```sh
+make CUBE=/path/to/STM32Cube_FW_L4_V1.18.2
+python verify_images.py
+python host_tests.py
+python tools/make_meta.py build/factory.bin -o build/meta.bin
+python tools/flasher.py --dry-run build/update.bin
+```
 
-## Verification checklist
+Host checks require Python 3.11, GCC and gcov. CI also builds with pinned ST CMSIS revisions and retains the three ELF, BIN and map files.
 
-- PC: `cd tools && python -m unittest -v test_protocol.py`.
-- Board: boot factory image; update B; reset and verify B.
-- Disconnect UART mid-update; reset and verify A.
-- Upload multiple times and verify that lost ACK/retry leaves the image unchanged.
-- Deliberately corrupt a test image's CRC or reset vector; verify rejection.
-- Interrupt power during a metadata write; verify one copy remains usable.
-- None of the board-level checks above have been run on the revised firmware (hardware has been dismantled).
+For initial SWD provisioning, use the addresses in the table for boot, primary metadata and factory. The backup metadata page starts erased. For UART use, install `python -m pip install -r requirements.txt`, then run `python tools/flasher.py COM10 build/update.bin`. Use `--trial` for an application built with the confirmation API. The sample B calls it after UART and LED initialization.
 
-This prototype uses CRC32 to detect corruption; it does not authenticate a sender or firmware. It uses polling, not DMA. The IWDG and signed firmware verification remain future work.
+## Update and recovery
 
-## License
+An eight-byte START payload keeps the original activation policy. A nine-byte START appends byte 1 to request a trial. An older loader rejects this extension. Confirmed images retain the existing 40-byte metadata layout. After using trial metadata, provision a known matching loader and factory metadata together before reverting to older firmware.
 
-MIT; see [LICENSE](LICENSE). The linker script template retains STMicroelectronics notices.
+Metadata consists of ten little-endian 32-bit fields in order: magic, active slot, A size/CRC/state, B size/CRC/state, generation and metadata CRC. The last CRC covers the first 36 bytes. The loader alternates pages, compares generations modulo 2³², then checks vectors and the CRC of exactly the image bytes. Padding in the final doubleword is excluded. Both invalid metadata copies require SWD recovery. CRC32 detects corruption. Firmware authentication requires a separate trust mechanism.
 
+The host model enforces page erasure, doubleword alignment, one program per erase, and write protection of the factory region. Tests interrupt transfers, partially program metadata doublewords, roll the generation counter, and reboot using production selection logic. A host reset clears volatile state. ECC faults, supply voltage, MCU stall timing, actual serial delivery and the assembly handover require board validation.
+
+[Device memory map and flash geometry](https://www.st.com/resource/en/datasheet/stm32l432kc.pdf) · [MIT licence](LICENSE)
