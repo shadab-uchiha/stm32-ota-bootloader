@@ -45,7 +45,7 @@ _Min_Stack_Size = 0x400;
 
 MEMORY
 {
-  RAM    (xrw)    : ORIGIN = 0x20000000,   LENGTH = 64K
+  RAM    (xrw)    : ORIGIN = 0x20000000,   LENGTH = 48K
   SRAM2    (xrw)    : ORIGIN = 0x10000000,   LENGTH = 16K
   FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 24K
 }
@@ -198,12 +198,6 @@ SECTIONS
   } >RAM
 
 
-  /DISCARD/ :
-  {
-    libc.a ( * )
-    libm.a ( * )
-    libgcc.a ( * )
-  }
-
-  .ARM.attributes 0 : { *(.ARM.attributes) }
+.ARM.attributes 0 : { *(.ARM.attributes) }
 }
+

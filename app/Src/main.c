@@ -1,26 +1,39 @@
 #include "stm32l4xx.h"
 
-static void uart_init(void){
-    RCC->AHB2ENR  |= RCC_AHB2ENR_GPIOAEN;
-    RCC->APB1ENR1 |= RCC_APB1ENR1_USART2EN;
-    GPIOA->MODER = (GPIOA->MODER & ~(3U<<4)) | (2U<<4);
-    GPIOA->AFR[0] = (GPIOA->AFR[0] & ~(0xFU<<8)) | (7U<<8);
-    USART2->BRR  = 0x0023U;
-    USART2->CR1  = USART_CR1_TE | USART_CR1_UE;
-}
-static void uart_putc(char c){ while(!(USART2->ISR & USART_ISR_TXE)); USART2->TDR = c; }
-static void uart_puts(const char *s){ while(*s) uart_putc(*s++); }
-static void spin(uint32_t n){ while(n--) __NOP(); }
+extern uint32_t __app_start__;
 
-int main(void){
-    SCB->VTOR = 0x08023000UL;
-    __enable_irq();
-    uart_init();
-    RCC->AHB2ENR |= RCC_AHB2ENR_GPIOBEN;
-    GPIOB->MODER = (GPIOB->MODER & ~(3U<<6)) | (1U<<6);
-    for(;;){
-        uart_puts("App v2 running from Slot B (OTA!)\r\n");
-        GPIOB->ODR ^= (1U<<3);
-        spin(240000U);
+static void uart_init(void)
+{
+    RCC->AHB2ENR |= RCC_AHB2ENR_GPIOAEN;
+    RCC->APB1ENR1 |= RCC_APB1ENR1_USART2EN;
+    GPIOA->MODER = (GPIOA->MODER & ~(3U << 4)) | (2U << 4);
+    GPIOA->AFR[0] = (GPIOA->AFR[0] & ~(15U << 8)) | (7U << 8);
+    USART2->CR1 = 0;
+    USART2->BRR = 35U;
+    USART2->CR1 = USART_CR1_TE | USART_CR1_UE;
+}
+
+static void uart_puts(const char *s)
+{
+    while (*s) {
+        while (!(USART2->ISR & USART_ISR_TXE)) {}
+        USART2->TDR = (uint8_t)*s++;
     }
 }
+
+int main(void)
+{
+    uint32_t origin = (uint32_t)&__app_start__;
+    SCB->VTOR = origin;
+    __DSB();
+    __ISB();
+    uart_init();
+    RCC->AHB2ENR |= RCC_AHB2ENR_GPIOBEN;
+    GPIOB->MODER = (GPIOB->MODER & ~(3U << 6)) | (1U << 6);
+    for (;;) {
+        uart_puts(origin == 0x08006800U ? "Factory Slot A running\r\n" : "Updated Slot B running\r\n");
+        GPIOB->ODR ^= 1U << 3;
+        for (volatile uint32_t i = 0; i < 240000U; i++) {}
+    }
+}
+
